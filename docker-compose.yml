@@ -1,0 +1,125 @@
+# PriceWatch AI - start everything with:  docker compose up -d
+#   Control Center .... http://localhost:8080   (start here)
+#   n8n editor ........ http://localhost:5678
+#   demo stores ....... http://localhost:5000   (admin: http://localhost:5000/admin)
+
+x-n8n-env: &n8n-env
+  DB_TYPE: postgresdb
+  DB_POSTGRESDB_HOST: postgres
+  DB_POSTGRESDB_PORT: 5432
+  DB_POSTGRESDB_DATABASE: n8n
+  DB_POSTGRESDB_USER: ${POSTGRES_USER}
+  DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+  N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+  GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Asia/Kolkata}
+  TZ: ${GENERIC_TIMEZONE:-Asia/Kolkata}
+  N8N_DIAGNOSTICS_ENABLED: "false"
+  N8N_RUNNERS_ENABLED: "true"
+  # Workflows read the settings below with $env.XXX
+  N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+  SLACK_CHANNEL: ${SLACK_CHANNEL:-price-alerts}
+  PRICE_CHANGE_THRESHOLD: ${PRICE_CHANGE_THRESHOLD:-5}
+  GEMINI_MODEL: ${GEMINI_MODEL:-models/gemini-flash-lite-latest}
+  REPORT_EMAIL_TO: ${REPORT_EMAIL_TO:-}
+  SMTP_USER: ${SMTP_USER:-}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: n8n
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"   # optional: lets you open the DB in DBeaver / pgAdmin
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d n8n"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  demo-store:
+    build: ./demo-store
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - demo_store_data:/app/data
+
+  # One-shot job: imports credentials + workflows into n8n on the first start
+  n8n-init:
+    image: docker.n8n.io/n8nio/n8n:2.49.8
+    entrypoint: ["node", "/init/init.js"]
+    environment:
+      <<: *n8n-env
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      READONLY_DB_PASSWORD: ${READONLY_DB_PASSWORD}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      FORCE_IMPORT: ${FORCE_IMPORT:-false}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+      - ./n8n-init:/init:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.49.8
+    restart: unless-stopped
+    environment:
+      <<: *n8n-env
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+      n8n-init:
+        condition: service_completed_successfully
+
+  # Control Center dashboard: http://localhost:8080
+  dashboard:
+    build: ./dashboard
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+      SLACK_CHANNEL: ${SLACK_CHANNEL:-price-alerts}
+      N8N_INTERNAL_URL: http://n8n:5678
+      N8N_PUBLIC_URL: http://localhost:5678
+      DEMO_STORE_URL: http://demo-store:5000
+      DEMO_STORE_PUBLIC_URL: http://localhost:5000
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Optional public URL for the Slack chat bot:  docker compose --profile tunnel up -d
+  # Then:  docker compose logs tunnel   -> copy the https://....trycloudflare.com URL
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate --url http://n8n:5678
+    depends_on:
+      - n8n
+
+volumes:
+  pgdata:
+  n8n_data:
+  demo_store_data:

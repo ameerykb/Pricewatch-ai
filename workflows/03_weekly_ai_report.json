@@ -1,0 +1,359 @@
+{
+  "id": "pw03WeeklyReport",
+  "name": "PriceWatch 03 - Weekly AI Market Report",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Weekly AI Market Report\nEvery Monday 9 AM: collects the last 7 days of prices and alerts, Gemini writes a short market report, posted to Slack.\n\nThe **Email** node is disabled - enable it after you add Gmail SMTP details in `.env`.",
+        "width": 440,
+        "height": 220
+      },
+      "id": "26e307de-73cc-5139-bfe3-0980b301eec8",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "6fdc952b-daad-543b-9720-03ad55c5d305",
+      "name": "Every Monday 9 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "8c3fcdc6-6a6f-50b2-a655-ae208695ee9e",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pricewatch-weekly-report",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "3ea5d683-1166-5ffa-a2d3-ab308e37f026",
+      "name": "From dashboard",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "pricewatch-weekly-report"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH w AS (\n  SELECT h.price, h.in_stock, h.scraped_at, l.competitor, l.product_id\n  FROM price_history h JOIN competitor_listings l ON l.id = h.listing_id\n  WHERE h.scraped_at >= now() - interval '7 days'\n), agg AS (\n  SELECT product_id, competitor,\n         MIN(price)::float AS week_low, MAX(price)::float AS week_high,\n         (array_agg(price ORDER BY scraped_at ASC))[1]::float  AS first_price,\n         (array_agg(price ORDER BY scraped_at DESC))[1]::float AS latest_price,\n         (array_agg(in_stock ORDER BY scraped_at DESC))[1]     AS in_stock\n  FROM w GROUP BY product_id, competitor\n)\nSELECT p.name AS product, p.our_price::float AS our_price, p.min_price::float AS min_price, a.competitor,\n       a.first_price, a.latest_price, a.week_low, a.week_high, a.in_stock,\n       ROUND(((a.latest_price - a.first_price) / a.first_price * 100)::numeric, 1)::float AS week_change_pct\nFROM agg a JOIN our_products p ON p.id = a.product_id\nORDER BY p.name, a.latest_price;",
+        "options": {}
+      },
+      "id": "4a104e35-2a78-553c-bb8a-015bc6b5f16a",
+      "name": "Weekly price stats",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*)::int AS alerts,\n       COUNT(*) FILTER (WHERE status = 'approved')::int AS approved,\n       COUNT(*) FILTER (WHERE status = 'ignored')::int  AS ignored,\n       COUNT(*) FILTER (WHERE status = 'pending')::int  AS pending,\n       (SELECT COUNT(*)::int FROM our_price_changes WHERE changed_at >= now() - interval '7 days') AS our_price_changes,\n       (SELECT COUNT(*)::int FROM scrape_errors WHERE created_at >= now() - interval '7 days') AS scrape_errors\nFROM price_alerts WHERE created_at >= now() - interval '7 days';",
+        "options": {}
+      },
+      "id": "d8614812-6b5b-5581-b655-62c3cb5b0719",
+      "name": "Weekly alert stats",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        480,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Work out the facts here, so the AI only has to write (no arithmetic for the model).\nconst rows = $('Weekly price stats').all().map(i => i.json);\nconst stats = $('Weekly alert stats').first().json;\nconst rs = n => 'Rs ' + Math.round(n).toLocaleString('en-IN');\nconst name = s => String(s).replace(/^VoltEdge\\s+/, '');\n\nconst byProduct = {};\nfor (const r of rows) (byProduct[r.product] ||= { ...r, comps: [] }).comps.push(r);\n\nconst position = [], moves = [], stock = [];\nfor (const p of Object.values(byProduct)) {\n  const inStock = p.comps.filter(c => c.in_stock);\n  const cheapest = inStock.length ? inStock.reduce((a, b) => (b.latest_price < a.latest_price ? b : a)) : null;\n  let line = `${name(p.product)}: our price ${rs(p.our_price)} (minimum allowed ${rs(p.min_price)}). `;\n  if (!cheapest) line += 'No competitor has it in stock.';\n  else if (cheapest.latest_price < p.our_price) {\n    line += `${cheapest.competitor} is cheapest in stock at ${rs(cheapest.latest_price)}, ${rs(p.our_price - cheapest.latest_price)} below us. `;\n    line += cheapest.latest_price < p.min_price\n      ? `Matching is NOT allowed: ${rs(cheapest.latest_price)} is below our minimum of ${rs(p.min_price)}.`\n      : `Matching is allowed (above our minimum).`;\n  } else if (cheapest.latest_price === p.our_price) line += `We are level with ${cheapest.competitor} at ${rs(p.our_price)}.`;\n  else line += `We are the cheapest, ${rs(cheapest.latest_price - p.our_price)} below ${cheapest.competitor} (${rs(cheapest.latest_price)}).`;\n  position.push(line);\n\n  for (const c of p.comps) {\n    if (c.first_price !== c.latest_price) {\n      const pct = ((c.latest_price - c.first_price) / c.first_price * 100).toFixed(1);\n      moves.push(`${c.competitor} ${c.latest_price < c.first_price ? 'cut' : 'raised'} ${name(p.product)} from ${rs(c.first_price)} to ${rs(c.latest_price)} (${pct > 0 ? '+' : ''}${pct}%)`);\n    }\n    if (!c.in_stock) stock.push(`${c.competitor} is out of stock on ${name(p.product)}`);\n  }\n}\n\nconst end = new Date();\nconst start = new Date(end.getTime() - 7 * 864e5);\nconst f = d => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });\nreturn [{ json: {\n  period: `${f(start)} - ${f(end)}`,\n  position: position.join('\\n') || 'No price data this week.',\n  moves: moves.join('\\n') || 'No competitor price changes this week.',\n  stock: stock.join('\\n') || 'Everyone has everything in stock.',\n  stats,\n} }];"
+      },
+      "id": "0c8b70ae-c756-5564-b81f-faf1fad0ad18",
+      "name": "Build report data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write the weekly competitor pricing report for VoltEdge (an Indian D2C electronics brand) for {{ $json.period }}.\n\nAll numbers below are already calculated and correct. Use them exactly as given; do not recalculate.\n\nOUR POSITION NOW (per product):\n{{ $json.position }}\n\nCOMPETITOR PRICE MOVES THIS WEEK:\n{{ $json.moves }}\n\nSTOCK:\n{{ $json.stock }}\n\nACTIVITY: {{ $json.stats.alerts }} alerts ({{ $json.stats.approved }} approved, {{ $json.stats.ignored }} ignored, {{ $json.stats.pending }} waiting), {{ $json.stats.our_price_changes }} changes to our prices, {{ $json.stats.scrape_errors }} pages that could not be read.\n\nRules:\n- Never recommend a price below a product's minimum allowed price. Where matching is NOT allowed, suggest a non-price response instead (coupon, bundle, or hold and watch).\n- Output only the finished report. No notes, questions, corrections or working.\n- Format for Slack: *bold* for the 3 section titles, bullet points with •, no markdown headings, no tables.\n\nStructure:\n1. One-line headline of the week (not bold)\n2. *Key competitor moves* (max 4 bullets)\n3. *Where we are more expensive* (only products where a competitor is cheaper; say the gap)\n4. *Recommendations* (2 or 3 bullets, each specific to a product)\nKeep it under 200 words. Write prices as Rs 1,499."
+      },
+      "id": "921ef608-ccbe-5bce-aa68-0f4e13dcde01",
+      "name": "AI report writer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        960,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "={{ $env.GEMINI_MODEL }}",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "f6d4dad3-5465-5114-86c8-7f820b491da1",
+      "name": "Gemini (writer)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        960,
+        320
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "pwCredGeminiApi1",
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "=#{{ $env.SLACK_CHANNEL }}"
+        },
+        "messageType": "text",
+        "text": "=:bar_chart: *PriceWatch weekly report - {{ $('Build report data').item.json.period }}*\n\n{{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true
+        }
+      },
+      "id": "af6e355a-2680-502f-a8d5-c93f9cd07217",
+      "name": "Post report to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1240,
+        0
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_USER }}",
+        "toEmail": "={{ $env.REPORT_EMAIL_TO }}",
+        "subject": "=PriceWatch weekly report - {{ $('Build report data').item.json.period }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "11b9972f-e818-53c5-8c24-44851020e6f7",
+      "name": "Email report (optional)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1240,
+        200
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "pwCredSmtpMail01",
+          "name": "Gmail SMTP"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ai_reports (period, body) VALUES ($1, $2);",
+        "options": {
+          "queryReplacement": "={{ [$('Build report data').item.json.period, $json.text] }}"
+        }
+      },
+      "id": "914ae694-257c-599a-953c-e7134ec054f4",
+      "name": "Save report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1240,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday 9 AM": {
+      "main": [
+        [
+          {
+            "node": "Weekly price stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Weekly price stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "From dashboard": {
+      "main": [
+        [
+          {
+            "node": "Weekly price stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly price stats": {
+      "main": [
+        [
+          {
+            "node": "Weekly alert stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly alert stats": {
+      "main": [
+        [
+          {
+            "node": "Build report data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build report data": {
+      "main": [
+        [
+          {
+            "node": "AI report writer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini (writer)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI report writer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI report writer": {
+      "main": [
+        [
+          {
+            "node": "Post report to Slack",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email report (optional)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "errorWorkflow": "pw06ErrorHandler",
+    "executionTimeout": 300
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

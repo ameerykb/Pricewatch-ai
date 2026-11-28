@@ -1,0 +1,515 @@
+{
+  "id": "pw02PriceAlertAI",
+  "name": "PriceWatch 02 - AI Price Alert & Approval",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AI Price Alert & Human Approval\nCalled by workflow 01 for each significant change.\n1. Loads all competitor prices for the same product\n2. **Gemini pricing analyst** recommends: match / undercut / hold / raise\n3. Business rules: never below our minimum price\n4. Saves the alert\n5. Posts to Slack with **Approve / Ignore** buttons and *waits* for a human\n6. If approved, updates our price and logs the change",
+        "width": 460,
+        "height": 280
+      },
+      "id": "8f0fa6fd-5fb3-502c-b0f2-c52a454030a0",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "4a8c0b3f-f072-541d-a57f-f2dc7eed8b16",
+      "name": "When called by scraper",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(json_agg(json_build_object(\n         'competitor', competitor, 'price', competitor_price::float, 'in_stock', in_stock)\n         ORDER BY competitor_price), '[]'::json) AS market\nFROM latest_prices WHERE sku = $1;",
+        "options": {
+          "queryReplacement": "={{ [$json.sku] }}"
+        }
+      },
+      "id": "e18ee65d-9d1b-5bc4-856e-0fe653378722",
+      "name": "Get market snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a pricing analyst for VoltEdge, an Indian D2C electronics brand.\nA competitor's listing just changed. Recommend what we should do with OUR price.\n\nProduct: {{ $('When called by scraper').item.json.product_name }}\nOur current price: Rs {{ $('When called by scraper').item.json.our_price }}\nOur minimum allowed price (margin floor): Rs {{ $('When called by scraper').item.json.min_price }}\n\nChange detected: {{ $('When called by scraper').item.json.alert_type }} at {{ $('When called by scraper').item.json.competitor }}\nTheir old price: Rs {{ $('When called by scraper').item.json.last_price }} -> new price: Rs {{ $('When called by scraper').item.json.price }} ({{ $('When called by scraper').item.json.change_pct }}%)\nTheir stock now: {{ $('When called by scraper').item.json.in_stock ? 'in stock' : 'OUT OF STOCK' }}\n\nCurrent prices across all competitors:\n{{ JSON.stringify($json.market) }}\n\nRules:\n- action must be one of: match, undercut, hold, raise\n- never recommend a price below our minimum price\n- if a competitor goes out of stock, holding or raising slightly is usually better than cutting\n- small moves by one competitor do not always need a reaction; it is fine to hold\n- Indian retail prices usually end in 9 (e.g. 1499, 2399)\n- summary: one short sentence a busy manager can read in Slack\n- reasoning: at most two sentences",
+        "hasOutputParser": true
+      },
+      "id": "3fd131b7-95fe-5c2a-befa-91cbc749b9ad",
+      "name": "AI pricing analyst",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "={{ $env.GEMINI_MODEL }}",
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "id": "6b1a9d1c-c5a4-5fdf-b876-d5eb48ab2236",
+      "name": "Gemini (analyst)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        440,
+        220
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "pwCredGeminiApi1",
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"summary\": {\n      \"type\": \"string\"\n    },\n    \"action\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"match\",\n        \"undercut\",\n        \"hold\",\n        \"raise\"\n      ]\n    },\n    \"recommended_price\": {\n      \"type\": \"number\"\n    },\n    \"reasoning\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"summary\",\n    \"action\",\n    \"recommended_price\",\n    \"reasoning\"\n  ]\n}"
+      },
+      "id": "1717d87d-57bf-5bf0-9904-348fadf7c69a",
+      "name": "Recommendation schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        620,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Guard rails: the AI suggests, these rules decide what is allowed.\nconst d = $('When called by scraper').item.json;\nconst ai = $json.output;\nlet price = Math.round(Number(ai.recommended_price) || d.our_price);\nlet action = ai.action;\nlet note = '';\nif (price < d.min_price) { price = d.min_price; note = ' (raised to our minimum price)'; }\nif (action === 'hold') price = d.our_price;\nconst needsApproval = price !== d.our_price;\n\nconst icons = { price_drop: ':small_red_triangle_down:', price_increase: ':small_red_triangle:', out_of_stock: ':no_entry:', back_in_stock: ':white_check_mark:' };\nconst labels = { price_drop: 'Price drop', price_increase: 'Price increase', out_of_stock: 'Out of stock', back_in_stock: 'Back in stock' };\nconst fmt = n => 'Rs ' + Number(n).toLocaleString('en-IN');\n\nconst message =\n  `${icons[d.alert_type] || ':bell:'} *${labels[d.alert_type] || d.alert_type}: ${d.competitor}*\\n` +\n  `*${d.product_name}*\\n` +\n  (d.price === d.last_price\n    ? `${d.competitor}: ${fmt(d.price)} (price unchanged)`\n    : `${d.competitor}: ${fmt(d.last_price)} -> *${fmt(d.price)}* (${d.change_pct > 0 ? '+' : ''}${d.change_pct}%)`) +\n  `${d.in_stock ? '' : ' - out of stock'}\\n` +\n  `Our price: ${fmt(d.our_price)}\\n\\n` +\n  `:robot_face: *AI says:* ${ai.summary}\\n` +\n  (needsApproval ? `Recommendation: *${action.toUpperCase()}* -> ${fmt(price)}${note}`\n                 : `Recommendation: *${action.toUpperCase()}* - no change needed, our price already fits`) + `\\n` +\n  `_${ai.reasoning}_\\n<${d.public_url || d.url}|View competitor page>`;\n\nreturn { json: { ...d, ai_summary: ai.summary, ai_action: action, recommended_price: price,\n                 needs_approval: needsApproval, slack_message: message } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "4e538b95-a02c-5b9e-8dbd-a334f02fa9ef",
+      "name": "Apply business rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO price_alerts\n  (listing_id, alert_type, old_price, new_price, change_pct, ai_summary, ai_action, recommended_price, status)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.listing_id, $json.alert_type, $json.last_price, $json.price, $json.change_pct, $json.ai_summary, $json.ai_action, $json.recommended_price, $json.needs_approval ? 'pending' : 'info'] }}"
+        }
+      },
+      "id": "1d7153d7-ce2c-5322-b8d5-757aa974773e",
+      "name": "Save alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        960,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0e2b57b2-5cf5-5e53-9631-8d5bd43cccf5",
+              "leftValue": "={{ $('Apply business rules').item.json.needs_approval }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "c5aeffcd-224d-54b2-a80c-c611154d5cb8",
+      "name": "Needs approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "=#{{ $env.SLACK_CHANNEL }}"
+        },
+        "message": "={{ $('Apply business rules').item.json.slack_message }}\n\n*Change our price to Rs {{ $('Apply business rules').item.json.recommended_price }}?*",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve",
+            "disapproveLabel": "Ignore",
+            "buttonDisapprovalStyle": "secondary"
+          }
+        },
+        "options": {
+          "limitWaitTime": {
+            "values": {
+              "limitType": "afterTimeInterval",
+              "resumeAmount": 24,
+              "resumeUnit": "hours"
+            }
+          },
+          "appendAttribution": false
+        }
+      },
+      "id": "597c7247-4417-5554-b61f-01346064d43d",
+      "name": "Ask for approval in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1440,
+        -100
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5fdb20d3-7913-5967-8046-b52bc996d861",
+              "leftValue": "={{ $json.data.approved }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "e4b13531-879b-5cfd-889b-bd663fd088a4",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH old AS (SELECT our_price FROM our_products WHERE id = $1),\nupd AS (UPDATE our_products SET our_price = $2, updated_at = now() WHERE id = $1),\nalert AS (UPDATE price_alerts SET status = 'approved', decided_at = now() WHERE id = $3)\nINSERT INTO our_price_changes (product_id, old_price, new_price, alert_id)\nSELECT $1, our_price, $2, $3 FROM old\nRETURNING old_price::float AS old_price, new_price::float AS new_price;",
+        "options": {
+          "queryReplacement": "={{ [$('Apply business rules').item.json.product_id, $('Apply business rules').item.json.recommended_price, $('Save alert').item.json.id] }}"
+        }
+      },
+      "id": "b62c917c-a527-5245-a1b8-23bd97de3339",
+      "name": "Update our price",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1920,
+        -200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "=#{{ $env.SLACK_CHANNEL }}"
+        },
+        "messageType": "text",
+        "text": "=:white_check_mark: *Price updated:* {{ $('Apply business rules').item.json.product_name }} is now *Rs {{ $json.new_price }}* (was Rs {{ $json.old_price }})",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true
+        }
+      },
+      "id": "b59ef50e-b780-5694-9860-7f2eeb972f2d",
+      "name": "Confirm in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2160,
+        -200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE price_alerts SET status = 'ignored', decided_at = now() WHERE id = $1;",
+        "options": {
+          "queryReplacement": "={{ [$('Save alert').item.json.id] }}"
+        }
+      },
+      "id": "0d0c3150-76e9-5a06-8815-879c0459c4c8",
+      "name": "Mark ignored",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1920,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "=#{{ $env.SLACK_CHANNEL }}"
+        },
+        "messageType": "text",
+        "text": "={{ $('Apply business rules').item.json.slack_message }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true
+        }
+      },
+      "id": "c82039d1-02aa-54b8-85e1-d60a62ba16b4",
+      "name": "Post info alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1440,
+        140
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When called by scraper": {
+      "main": [
+        [
+          {
+            "node": "Get market snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get market snapshot": {
+      "main": [
+        [
+          {
+            "node": "AI pricing analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini (analyst)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI pricing analyst",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recommendation schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI pricing analyst",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI pricing analyst": {
+      "main": [
+        [
+          {
+            "node": "Apply business rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply business rules": {
+      "main": [
+        [
+          {
+            "node": "Save alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save alert": {
+      "main": [
+        [
+          {
+            "node": "Needs approval?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs approval?": {
+      "main": [
+        [
+          {
+            "node": "Ask for approval in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post info alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for approval in Slack": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Update our price",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark ignored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update our price": {
+      "main": [
+        [
+          {
+            "node": "Confirm in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "errorWorkflow": "pw06ErrorHandler",
+    "executionTimeout": 300
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -1,0 +1,85 @@
+{
+  "id": "pw06ErrorHandler",
+  "name": "PriceWatch 06 - Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Error handler\nWorkflows 01-03 use this as their *Error workflow*. If any of them crashes, a Slack message tells you which workflow and node failed.",
+        "width": 400,
+        "height": 160
+      },
+      "id": "7a63b7af-2c01-5c5e-8f35-87bf8a20253b",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "2232ad94-955a-5f5d-98a7-4ec14476b147",
+      "name": "When a workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "=#{{ $env.SLACK_CHANNEL }}"
+        },
+        "messageType": "text",
+        "text": "=:rotating_light: *Workflow failed: {{ $json.workflow.name }}*\nNode: {{ $json.execution.lastNodeExecuted }}\nError: {{ $json.execution.error.message }}\n<{{ $json.execution.url }}|Open execution>",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true
+        }
+      },
+      "id": "8b053874-3e40-583c-8c71-40b0f4ed7908",
+      "name": "Alert in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        260,
+        0
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "When a workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Alert in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

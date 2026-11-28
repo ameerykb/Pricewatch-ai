@@ -1,0 +1,740 @@
+{
+  "id": "pw01DailyScraper",
+  "name": "PriceWatch 01 - Daily Price Scraper",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Daily Price Scraper\nEvery morning at 8 AM this workflow:\n1. Reads all active competitor listings from Postgres\n2. Downloads each product page (1 request per second, polite bot)\n3. Extracts price + stock with the CSS selector stored per listing\n4. **AI fallback:** if a selector breaks, Gemini reads the page text instead\n5. Saves the price and compares it with the last one\n6. Big changes go to workflow 02 (AI analysis + Slack approval)\n\nClick **Execute workflow** to run it now.",
+        "width": 460,
+        "height": 300
+      },
+      "id": "56ed6045-bc47-51d8-bc6e-196da79d4777",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "afa207b3-9f27-597b-aca4-1afdfe62438c",
+      "name": "Every day 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "da15eb0f-4155-52bc-8f32-7d27d757ea73",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pricewatch-run-scraper",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "22dc3c67-9336-532e-86e0-1f3c78281ebe",
+      "name": "From dashboard",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "webhookId": "pricewatch-run-scraper"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT l.id AS listing_id, l.competitor, l.url,\n       l.price_selector, COALESCE(l.price_attribute, '') AS price_attribute,\n       COALESCE(NULLIF(l.stock_selector, ''), '#no-stock-selector') AS stock_selector,\n       l.out_of_stock_keywords,\n       p.id AS product_id, p.sku, p.name AS product_name,\n       p.our_price::float AS our_price, p.min_price::float AS min_price,\n       last.price::float AS last_price, last.in_stock AS last_in_stock\nFROM competitor_listings l\nJOIN our_products p ON p.id = l.product_id\nLEFT JOIN LATERAL (\n  SELECT price, in_stock FROM price_history h\n  WHERE h.listing_id = l.id ORDER BY scraped_at DESC LIMIT 1\n) last ON true\nWHERE l.active\nORDER BY l.id;",
+        "options": {}
+      },
+      "id": "8b0a8eef-f435-5e2e-bad1-f2ff7fce8bd5",
+      "name": "Get active listings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "PriceWatchAI-bot/1.0 (portfolio project; polite scraper)"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-IN,en;q=0.9"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "html"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "c69ca734-ee7e-5924-98a2-58f6d2deb51e",
+      "name": "Fetch competitor page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        100
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "sourceData": "json",
+        "dataPropertyName": "html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "price_raw",
+              "cssSelector": "={{ $('Get active listings').item.json.price_selector }}",
+              "returnValue": "={{ $('Get active listings').item.json.price_attribute ? 'attribute' : 'text' }}",
+              "attribute": "={{ $('Get active listings').item.json.price_attribute }}"
+            },
+            {
+              "key": "stock_raw",
+              "cssSelector": "={{ $('Get active listings').item.json.stock_selector }}",
+              "returnValue": "text"
+            },
+            {
+              "key": "page_text",
+              "cssSelector": "body",
+              "returnValue": "text"
+            }
+          ]
+        },
+        "options": {
+          "trimValues": true,
+          "cleanUpText": true
+        }
+      },
+      "id": "9f99eb06-cdd5-5306-a082-c623aeb38930",
+      "name": "Extract price & stock",
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turns the raw scraped text into clean numbers, one item per listing.\nconst items = $input.all();\nconst out = [];\n\nfunction parsePrice(raw) {\n  if (raw === undefined || raw === null) return null;\n  const s = String(Array.isArray(raw) ? raw[0] : raw);\n  const m = s.replace(/,/g, '').match(/(\\d+(?:\\.\\d+)?)/);   // \"Rs. 2,499.00\" -> 2499\n  if (!m) return null;\n  const n = parseFloat(m[1]);\n  return n > 0 ? n : null;\n}\n\nfor (let i = 0; i < items.length; i++) {\n  const scraped = items[i].json;\n  const l = $('Get active listings').itemMatching(i).json;\n  const fetched = $('Fetch competitor page').itemMatching(i).json;\n  const keywords = (l.out_of_stock_keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);\n  const stockText = String(scraped.stock_raw || '').toLowerCase();\n\n  const base = {\n    listing_id: l.listing_id, product_id: l.product_id, sku: l.sku, product_name: l.product_name,\n    competitor: l.competitor, url: l.url,\n    // Docker-internal address -> address your browser can open (only matters for the demo store)\n    public_url: String(l.url).replace('://demo-store:', '://localhost:'),\n    our_price: l.our_price, min_price: l.min_price,\n    last_price: l.last_price, last_in_stock: l.last_in_stock,\n  };\n\n  const rawError = fetched.error ? (fetched.error.message || JSON.stringify(fetched.error)) : null;\n  // keep error messages short and readable (no raw HTML from error pages)\n  const fetchError = rawError ? String(rawError).replace(/<[^>]+>/g, ' ').replace(/\\\\n/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 160) : null;\n  if (fetchError || !fetched.html) {\n    out.push({ json: { ...base, status: 'fetch_failed', error: fetchError || 'Empty page' } });\n    continue;\n  }\n\n  const price = parsePrice(scraped.price_raw);\n  const inStock = stockText ? !keywords.some(k => stockText.includes(k)) : true;\n  if (price === null) {\n    out.push({ json: { ...base, status: 'parse_failed', error: 'CSS selector found no price',\n                       page_text: String(scraped.page_text || '').slice(0, 4000) } });\n  } else {\n    out.push({ json: { ...base, status: 'ok', price, in_stock: inStock, extracted_by: 'css' } });\n  }\n}\nreturn out;"
+      },
+      "id": "0868ed3d-e833-52e5-88b1-7804fffad790",
+      "name": "Parse page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "96307c40-6cd2-5561-a4c9-b3331b370ce3",
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "ok"
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "598a6b2e-70bc-5d00-9263-f7620ee8897d",
+      "name": "Price found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "51641948-560c-5d91-94eb-ecdf4bb3620f",
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "parse_failed"
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "42edd47f-fd7f-5c81-9f20-0842638f1bd0",
+      "name": "Page downloaded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You extract product pricing data from the visible text of an online store's product page.\n\nExpected product: {{ $json.product_name }}\nStore: {{ $json.competitor }}\n\nPage text:\n\"\"\"\n{{ $json.page_text }}\n\"\"\"\n\nReturn the current selling price in Indian Rupees as a plain number (no symbols, no commas) and whether the product can be bought right now. If you cannot find a price, return null for price.",
+        "hasOutputParser": true
+      },
+      "id": "8ee8ba2e-7745-5e01-9aad-9fe5a05cfb6e",
+      "name": "AI price extractor",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        1680,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "={{ $env.GEMINI_MODEL }}",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "454ea7ff-aa65-5d07-9db9-07a9d9329022",
+      "name": "Gemini (extractor)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1640,
+        520
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "pwCredGeminiApi1",
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"price\": {\n      \"type\": [\n        \"number\",\n        \"null\"\n      ],\n      \"description\": \"Selling price in INR\"\n    },\n    \"in_stock\": {\n      \"type\": \"boolean\"\n    }\n  },\n  \"required\": [\n    \"price\",\n    \"in_stock\"\n  ]\n}"
+      },
+      "id": "941ea0f9-71a5-5e0d-901d-f4a2ebe9e0fc",
+      "name": "Price schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1820,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge the AI answer back with the listing data.\nconst listing = $('Parse page').item.json;\nconst ai = $json.output || {};\nconst price = typeof ai.price === 'number' && ai.price > 0 ? ai.price : null;\nconst { page_text, ...rest } = listing;\nif (price === null) {\n  return { json: { ...rest, status: 'parse_failed', error: 'CSS selector and AI fallback both failed' + ($json.error ? ': ' + ($json.error.message || '') : '') } };\n}\nreturn { json: { ...rest, status: 'ok', price, in_stock: ai.in_stock !== false, extracted_by: 'ai' } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "598f9885-0faf-55ba-a406-a18cfb1819e6",
+      "name": "Use AI result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8e032ff8-226b-59cc-af69-2f8683adeeb0",
+              "leftValue": "={{ $json.status }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "ok"
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "da2b87d4-0d10-5233-a340-de1cc9678dcb",
+      "name": "AI found price?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decide whether this scrape is a significant change worth an alert.\nconst threshold = Number($env.PRICE_CHANGE_THRESHOLD || 5);\nconst d = $json;\nlet alert_type = null, change_pct = null;\n\nif (d.last_price !== null && d.last_price !== undefined) {\n  change_pct = Math.round(((d.price - d.last_price) / d.last_price) * 1000) / 10;\n  if (d.last_in_stock === true && d.in_stock === false) alert_type = 'out_of_stock';\n  else if (d.last_in_stock === false && d.in_stock === true) alert_type = 'back_in_stock';\n  else if (change_pct <= -threshold) alert_type = 'price_drop';\n  else if (change_pct >= threshold) alert_type = 'price_increase';\n}\n// First scrape of a listing (no last price) is just a baseline, no alert.\nreturn { json: { ...d, change_pct, alert_type } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "d7e643bf-af24-5f63-a024-8aa9cc134154",
+      "name": "Compare with last price",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2440,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO price_history (listing_id, price, in_stock, extracted_by) VALUES ($1, $2, $3, $4) RETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.listing_id, $json.price, $json.in_stock, $json.extracted_by] }}"
+        }
+      },
+      "id": "f0a5559a-8de4-5fd9-8027-b7b905c13e60",
+      "name": "Save price",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2700,
+        -60
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "62bc8f05-c7e9-53d2-8f07-923b3f248b42",
+              "leftValue": "={{ $json.alert_type }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "fb64eb7f-abf6-510e-8b4f-84ba45249f75",
+      "name": "Significant change?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2700,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "pw02PriceAlertAI",
+          "mode": "list",
+          "cachedResultName": "PriceWatch 02 - AI Price Alert & Approval"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "9c8b68e7-6c1a-51a0-887b-9108bcaed307",
+      "name": "Send to AI alert workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2960,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO scrape_errors (listing_id, error) VALUES ($1, $2) RETURNING listing_id, error\n)\nSELECT ins.error, l.competitor, replace(l.url, '://demo-store:', '://localhost:') AS url, p.name AS product_name\nFROM ins\nJOIN competitor_listings l ON l.id = ins.listing_id\nJOIN our_products p ON p.id = l.product_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.listing_id, $json.error] }}"
+        }
+      },
+      "id": "a54cd8b0-9fda-5181-a73e-765a87367316",
+      "name": "Log scrape error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2440,
+        480
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRW",
+          "name": "PriceWatch DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "=#{{ $env.SLACK_CHANNEL }}"
+        },
+        "messageType": "text",
+        "text": "=:warning: *Could not read a competitor price*\n*{{ $json.competitor }}* - {{ $json.product_name }}\nReason: {{ $json.error }}\n<{{ $json.url }}|Open page>",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true
+        }
+      },
+      "id": "7b730677-f674-5405-a8c5-b2fabb756f9a",
+      "name": "Warn in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2700,
+        480
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every day 8 AM": {
+      "main": [
+        [
+          {
+            "node": "Get active listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Get active listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "From dashboard": {
+      "main": [
+        [
+          {
+            "node": "Get active listings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get active listings": {
+      "main": [
+        [
+          {
+            "node": "Fetch competitor page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch competitor page": {
+      "main": [
+        [
+          {
+            "node": "Extract price & stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract price & stock": {
+      "main": [
+        [
+          {
+            "node": "Parse page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse page": {
+      "main": [
+        [
+          {
+            "node": "Price found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Price found?": {
+      "main": [
+        [
+          {
+            "node": "Compare with last price",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Page downloaded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page downloaded?": {
+      "main": [
+        [
+          {
+            "node": "AI price extractor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log scrape error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini (extractor)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI price extractor",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Price schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI price extractor",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI price extractor": {
+      "main": [
+        [
+          {
+            "node": "Use AI result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use AI result": {
+      "main": [
+        [
+          {
+            "node": "AI found price?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI found price?": {
+      "main": [
+        [
+          {
+            "node": "Compare with last price",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log scrape error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare with last price": {
+      "main": [
+        [
+          {
+            "node": "Save price",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Significant change?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Significant change?": {
+      "main": [
+        [
+          {
+            "node": "Send to AI alert workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log scrape error": {
+      "main": [
+        [
+          {
+            "node": "Warn in Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "errorWorkflow": "pw06ErrorHandler",
+    "executionTimeout": 600
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

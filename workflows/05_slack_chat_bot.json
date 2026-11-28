@@ -1,0 +1,256 @@
+{
+  "id": "pw05SlackChatBot",
+  "name": "PriceWatch 05 - Slack Chat Bot (optional, needs public URL)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Slack chat bot (optional)\nMention the bot in Slack: *@PriceWatch AI which competitor raised prices this week?*\n\nSlack must be able to reach n8n, so this needs a public URL (see docs/SETUP.md, step 6 - free Cloudflare tunnel). Activate this workflow only after that.",
+        "width": 440,
+        "height": 220,
+        "color": 3
+      },
+      "id": "3d361355-c910-57eb-bc0c-aa990fc005ed",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "trigger": [
+          "app_mention"
+        ],
+        "watchWorkspace": true,
+        "options": {}
+      },
+      "id": "c367facc-aecc-55b5-9885-6133e540c530",
+      "name": "Bot mentioned in Slack",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      },
+      "webhookId": "pricewatch-slack"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Remove the \"<@U123ABC>\" mention and keep what we need to reply in a thread.\nconst e = $json.event || $json;\nreturn { json: {\n  question: String(e.text || '').replace(/<@[A-Z0-9]+>/g, '').trim(),\n  channel: e.channel,\n  thread_ts: e.thread_ts || e.ts,\n} };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "bb604b27-9c84-59c3-8c82-e6614ebbaf3e",
+      "name": "Clean message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "options": {
+          "systemMessage": "You are PriceWatch AI, a pricing assistant for VoltEdge, an Indian D2C electronics brand.\nYou answer questions about competitor prices by querying a PostgreSQL database with the \"query_price_database\" tool.\n\nDatabase (PostgreSQL):\n- our_products(id, sku, name, our_price, min_price, updated_at)\n- competitor_listings(id, product_id -> our_products.id, competitor, url, active)\n- price_history(id, listing_id -> competitor_listings.id, price, in_stock, extracted_by, scraped_at)\n- price_alerts(id, listing_id, alert_type, old_price, new_price, change_pct, ai_summary, ai_action, recommended_price, status, created_at)\n- our_price_changes(id, product_id, old_price, new_price, alert_id, changed_at)\n- VIEW latest_prices(listing_id, sku, product, our_price, competitor, competitor_price, in_stock, diff_vs_ours_pct, scraped_at)\nCompetitors: GadgetKart, TechBazaar, ElectroMart. Products: earbuds, power bank, 65W charger, smartwatch, mini speaker.\n\nRules:\n- Always look the data up with the tool; never invent prices.\n- Write only SELECT queries. Prefer the latest_prices view for \"current price\" questions.\n- Use ILIKE '%keyword%' to match product names.\n- Prices are in Indian Rupees; write them like Rs 1,499.\n- Keep answers short and clear. Use a small list when comparing several items.",
+          "maxIterations": 6
+        },
+        "text": "={{ $json.question }}"
+      },
+      "id": "9b18a549-2ef2-57d8-a997-1c5766490699",
+      "name": "PriceWatch AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "={{ $env.GEMINI_MODEL }}",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "c158131e-bbec-5d21-a312-02cd5c993309",
+      "name": "Gemini (agent)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        360,
+        220
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "pwCredGeminiApi1",
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 10,
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Clean message').item.json.channel }}"
+      },
+      "id": "7c2ded18-5ce3-57ed-9b37-a6cb2b054d20",
+      "name": "Conversation memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        520,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Runs ONE read-only SQL SELECT query on the PriceWatch PostgreSQL database and returns the rows. Use it for every question about prices, competitors, stock, alerts or price history.",
+        "operation": "executeQuery",
+        "query": "={{ $fromAI('sql_query', 'A single PostgreSQL SELECT statement (read-only)', 'string') }}",
+        "options": {}
+      },
+      "id": "e02bbe37-bba9-5382-9b10-efbdd258ac69",
+      "name": "query_price_database",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        680,
+        220
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pwCredPostgresRO",
+          "name": "PriceWatch DB (read-only)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Clean message').item.json.channel }}"
+        },
+        "messageType": "text",
+        "text": "={{ $json.output }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $('Clean message').item.json.thread_ts }}"
+            }
+          }
+        }
+      },
+      "id": "6e63829a-6d1d-5086-8b7b-ffac0dd6b230",
+      "name": "Reply in thread",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        800,
+        0
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "pwCredSlackBot01",
+          "name": "Slack Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Gemini (agent)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "PriceWatch AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conversation memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "PriceWatch AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "query_price_database": {
+      "ai_tool": [
+        [
+          {
+            "node": "PriceWatch AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bot mentioned in Slack": {
+      "main": [
+        [
+          {
+            "node": "Clean message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean message": {
+      "main": [
+        [
+          {
+            "node": "PriceWatch AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PriceWatch AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Reply in thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata",
+    "errorWorkflow": "pw06ErrorHandler",
+    "executionTimeout": 180
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
