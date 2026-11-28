@@ -1,8 +1,38 @@
-# PriceWatch AI: Competitor Price Intelligence Agent
+<div align="center">
+
+# 📈 PriceWatch AI
+
+### Competitor price intelligence with AI agents and human approval
+
+<p>
+  <img src="https://img.shields.io/badge/n8n-Workflow%20Automation-EA4B71?style=for-the-badge&logo=n8n&logoColor=white" alt="n8n">
+  <img src="https://img.shields.io/badge/Google%20Gemini-AI%20Analyst-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white" alt="Google Gemini">
+  <img src="https://img.shields.io/badge/Slack-Human%20Approval-4A154B?style=for-the-badge&logo=slack&logoColor=white" alt="Slack">
+</p>
+<p>
+  <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL">
+  <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker">
+  <img src="https://img.shields.io/badge/Python-Flask-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python Flask">
+  <img src="https://img.shields.io/badge/JavaScript-Dashboard-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black" alt="JavaScript">
+</p>
+<p>
+  <img src="https://img.shields.io/badge/AI%20Agent-SQL%20Tool%20Calling-0EA5E9?style=flat-square" alt="AI Agent">
+  <img src="https://img.shields.io/badge/Human--in--the--loop-Approve%20%2F%20Ignore-16A34A?style=flat-square" alt="Human in the loop">
+  <img src="https://img.shields.io/badge/Guard%20Rails-Minimum%20Price-F97316?style=flat-square" alt="Guard rails">
+  <img src="https://img.shields.io/badge/Self--hosted-100%25%20Free%20Stack-6366F1?style=flat-square" alt="Self-hosted">
+</p>
+
+**[Features](#what-it-does)** &nbsp;•&nbsp; **[Screenshots](#screenshots)** &nbsp;•&nbsp; **[Architecture](#architecture)** &nbsp;•&nbsp; **[Quick start](#quick-start)** &nbsp;•&nbsp; **[Design decisions](#design-decisions)**
+
+<br>
+
+<img src="docs/images/dashboard-overview.png" alt="PriceWatch Control Center: market position per product" width="100%">
+
+</div>
+
+<br>
 
 An AI automation system, built with **n8n**, that tracks competitor prices every day. When a competitor makes a significant move, **Gemini** analyses it and recommends a pricing response. A human approves or ignores that recommendation in **Slack** before anything changes. The system also writes a weekly market report and includes a chat agent that answers pricing questions by querying the database.
-
-![PriceWatch Control Center: market position per product](docs/images/dashboard-overview.png)
 
 > Built as a portfolio project. The scenario is a fictional Indian D2C electronics brand ("VoltEdge") competing with three fictional online stores. The demo stores are included, so the whole system runs on your own machine.
 
@@ -166,6 +196,12 @@ pricewatch-ai/
 
 ## Author
 
-**Ameer Yakoob M T**, AI/ML Engineer
+<div align="center">
 
-[LinkedIn](https://www.linkedin.com/in/ameer-yakoob-m-t-1b2194287/) · [GitHub](https://github.com/ameerykb) · [Portfolio](https://ameeryakoob.netlify.app)
+**Ameer Yakoob M T**
+
+<a href="https://www.linkedin.com/in/ameer-yakoob-m-t-1b2194287/"><img src="https://img.shields.io/badge/LinkedIn-Connect-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="LinkedIn"></a>
+<a href="https://ameeryakoob.netlify.app"><img src="https://img.shields.io/badge/Portfolio-Visit-00C7B7?style=for-the-badge&logo=netlify&logoColor=white" alt="Portfolio"></a>
+<a href="https://github.com/ameerykb"><img src="https://img.shields.io/badge/GitHub-Follow-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub"></a>
+
+</div>
